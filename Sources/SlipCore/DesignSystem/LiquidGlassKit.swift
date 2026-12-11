@@ -265,32 +265,36 @@ public struct LiquidGlassIconButton: View {
         self.action = action
     }
 
+    private var effectiveHover: Bool { isHovered && isEnabled }
+
+    private var iconColor: Color {
+        isActive ? .accentColor : .primary.opacity(effectiveHover ? 1.0 : 0.78)
+    }
+
+    private var circleFillColor: Color {
+        if isActive {
+            return Color.accentColor.opacity(0.20)
+        }
+        if effectiveHover {
+            return colorScheme == .dark ? Color.white.opacity(0.15) : Color.black.opacity(0.09)
+        }
+        return colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.045)
+    }
+
+    private var circleStrokeColor: Color {
+        colorScheme == .dark
+            ? Color.white.opacity(effectiveHover ? 0.35 : 0.12)
+            : Color.black.opacity(effectiveHover ? 0.18 : 0.10)
+    }
+
     public var body: some View {
-        let effectiveHover = isHovered && isEnabled
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 12.5, weight: .medium))
-                .foregroundColor(isActive ? .accentColor : .primary.opacity(effectiveHover ? 1.0 : 0.78))
+                .foregroundColor(iconColor)
                 .frame(width: 28, height: 28)
-                .background(
-                    Circle()
-                        .fill(
-                            isActive
-                                ? Color.accentColor.opacity(0.20)
-                                : (effectiveHover
-                                   ? (colorScheme == .dark ? Color.white.opacity(0.15) : Color.black.opacity(0.09))
-                                   : (colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.045)))
-                        )
-                )
-                .overlay(
-                    Circle()
-                        .strokeBorder(
-                            colorScheme == .dark
-                                ? Color.white.opacity(effectiveHover ? 0.35 : 0.12)
-                                : Color.black.opacity(effectiveHover ? 0.18 : 0.10),
-                            lineWidth: 0.8
-                        )
-                )
+                .background(Circle().fill(circleFillColor))
+                .overlay(Circle().strokeBorder(circleStrokeColor, lineWidth: 0.8))
                 .opacity(isEnabled ? 1.0 : 0.45)
                 .scaleEffect(effectiveHover ? 1.06 : 1.0)
                 .animation(.easeOut(duration: 0.12), value: effectiveHover)
