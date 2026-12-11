@@ -15,6 +15,7 @@ public final class MainPanelViewModel: ObservableObject {
             selectedIds.removeAll()
             focusedIndex = 0
             reloadItems()
+            requestScrollToStart()
         }
     }
     @Published public var searchQuery: String = "" {
@@ -31,6 +32,7 @@ public final class MainPanelViewModel: ObservableObject {
     }
     @Published public var distinctSourceApps: [SourceAppInfo] = []
     @Published public var focusedIndex: Int = 0
+    @Published public var scrollToStartToken: Int = 0
     @Published public var selectedIds: Set<String> = []
     @Published public var isPinnedWindow: Bool = false
     @Published public var isSearchFocused: Bool = false
@@ -89,6 +91,10 @@ public final class MainPanelViewModel: ObservableObject {
         pinboards = (try? database.fetchPinboards()) ?? []
         distinctSourceApps = (try? database.fetchDistinctSourceApps()) ?? []
         reloadItems()
+    }
+
+    public func requestScrollToStart() {
+        scrollToStartToken &+= 1
     }
 
     public func reloadItems() {

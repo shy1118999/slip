@@ -111,6 +111,7 @@ public final class MainPanelController: NSObject, NSWindowDelegate {
         viewModel.isSearchFocused = false
         viewModel.focusedIndex = 0
         viewModel.selectedIds.removeAll()
+        viewModel.requestScrollToStart()
 
         guard let screen = targetScreen() else { return }
         // Flush to the absolute bottom of the screen, full screen width (covers Dock like Paste)

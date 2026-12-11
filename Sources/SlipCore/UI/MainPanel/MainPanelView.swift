@@ -351,8 +351,12 @@ public struct MainPanelView: View {
             } else {
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(spacing: 14) {
-                        ForEach(Array(viewModel.items.enumerated()), id: \.element.id) { idx, item in
+                        HStack(spacing: 0) {
+                            Color.clear
+                                .frame(width: 16, height: 1)
+                                .id("slip-carousel-start")
+                            LazyHStack(spacing: 14) {
+                            ForEach(Array(viewModel.items.enumerated()), id: \.element.id) { idx, item in
                             ClipCardView(
                                 item: item,
                                 index: idx,
@@ -413,19 +417,26 @@ public struct MainPanelView: View {
                                 }
                             )
                             .id(item.id)
+                            }
+                            }
+                            .padding(.trailing, 16)
+                            .padding(.vertical, 12)
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                }
-                .onChange(of: viewModel.focusedIndex) { _, newIndex in
-                    if viewModel.items.indices.contains(newIndex) {
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            proxy.scrollTo(viewModel.items[newIndex].id, anchor: .center)
+                    .onChange(of: viewModel.focusedIndex) { _, newIndex in
+                        if viewModel.items.indices.contains(newIndex) {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                proxy.scrollTo(viewModel.items[newIndex].id, anchor: .center)
+                            }
+                        }
+                    }
+                    .onChange(of: viewModel.scrollToStartToken) { _, _ in
+                        proxy.scrollTo("slip-carousel-start", anchor: .leading)
+                        DispatchQueue.main.async {
+                            proxy.scrollTo("slip-carousel-start", anchor: .leading)
                         }
                     }
                 }
-            }
         }
         }
         .frame(height: SlipDesign.cardListHeight)
