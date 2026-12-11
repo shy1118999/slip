@@ -366,6 +366,11 @@ public final class L10n: ObservableObject {
             zhHant: "GitHub 已發佈新版本 %@（目前版本 %@）。"
         ),
         "update.available_badge": Entry(en: "Update Available", zhHans: "有可用更新", zhHant: "有可用更新"),
+        "update.install_relaunch": Entry(en: "Install & Relaunch", zhHans: "立即更新并重启", zhHant: "立即更新並重新啟動"),
+        "update.downloading_title": Entry(en: "Downloading Slip %@…", zhHans: "正在下载 Slip %@…", zhHant: "正在下載 Slip %@…"),
+        "update.downloading_pct": Entry(en: "Downloading update (%d%%)…", zhHans: "正在下载更新（%d%%）…", zhHant: "正在下載更新（%d%%）…"),
+        "update.installing_title": Entry(en: "Installing Slip %@…", zhHans: "正在安装 Slip %@…", zhHant: "正在安裝 Slip %@…"),
+        "update.installing_msg": Entry(en: "Verifying signature and preparing relaunch…", zhHans: "正在校验签名并准备重启应用…", zhHant: "正在驗證簽章並準備重新啟動應用…"),
         "update.download": Entry(en: "Download Update", zhHans: "下载更新", zhHant: "下載更新"),
         "update.view_release": Entry(en: "View on GitHub", zhHans: "查看更新说明", zhHant: "查看更新說明"),
         "update.open_releases": Entry(en: "Open GitHub Releases", zhHans: "前往 GitHub Releases", zhHant: "前往 GitHub Releases"),
@@ -375,7 +380,14 @@ public final class L10n: ObservableObject {
         "update.err_invalid_repo": Entry(en: "Invalid GitHub repository configuration.", zhHans: "GitHub 仓库配置无效。", zhHant: "GitHub 儲存庫設定無效。"),
         "update.err_no_release": Entry(en: "No published releases found yet.", zhHans: "仓库暂未发布任何版本。", zhHant: "儲存庫暫未發佈任何版本。"),
         "update.err_http": Entry(en: "GitHub API returned an error", zhHans: "GitHub API 请求失败", zhHant: "GitHub API 請求失敗"),
-        "update.err_invalid_payload": Entry(en: "Could not parse GitHub release information.", zhHans: "无法解析 GitHub 版本信息。", zhHant: "無法解析 GitHub 版本資訊。")
+        "update.err_invalid_payload": Entry(en: "Could not parse GitHub release information.", zhHans: "无法解析 GitHub 版本信息。", zhHant: "无法解析 GitHub 版本資訊。"),
+        "update.err_download": Entry(en: "Failed to download update", zhHans: "下载更新失败", zhHant: "下載更新失敗"),
+        "update.err_extract": Entry(en: "Failed to extract update archive.", zhHans: "解压更新包失败。", zhHant: "解壓縮更新套件失敗。"),
+        "update.err_no_app": Entry(en: "No Slip.app bundle found inside update archive.", zhHans: "更新包中未找到 Slip.app。", zhHant: "更新套件中找不到 Slip.app。"),
+        "update.err_signature": Entry(en: "Code signature verification failed for downloaded update.", zhHans: "更新包代码签名校验失败，已中止安装。", zhHant: "更新套件程式碼簽章驗證失敗，已中止安裝。"),
+        "update.err_bundle_id": Entry(en: "Downloaded app bundle identifier does not match Slip.", zhHans: "更新包应用标识不匹配，已中止安装。", zhHant: "更新套件應用識別碼不相符，已中止安裝。"),
+        "update.err_team_id": Entry(en: "Developer signature team mismatch; update aborted for security.", zhHans: "开发者签名团队不一致，出于安全已中止安装。", zhHant: "開發者簽章團隊不一致，出於安全已中止安裝。"),
+        "update.err_install": Entry(en: "Could not launch update installer.", zhHans: "无法启动更新安装程序。", zhHant: "無法啟動更新安裝程式。")
     ]
 }
 

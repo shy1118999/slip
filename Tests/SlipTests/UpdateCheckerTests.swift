@@ -88,4 +88,33 @@ final class UpdateCheckerTests: XCTestCase {
         checker.skipVersion("1.1.0")
         XCTAssertEqual(settings.skippedUpdateVersion, "1.1.0")
     }
+
+    func testParseTeamIdentifierFromCodesignOutput() {
+        let devIDOutput = """
+        Executable=/Applications/Slip.app/Contents/MacOS/Slip
+        Identifier=com.opopai.slip
+        TeamIdentifier=924LCG43G8
+        """
+        XCTAssertEqual(UpdateChecker.parseTeamIdentifier(fromCodesignOutput: devIDOutput), "924LCG43G8")
+
+        let adHocOutput = """
+        Executable=/tmp/Slip.app/Contents/MacOS/Slip
+        TeamIdentifier=not set
+        """
+        XCTAssertNil(UpdateChecker.parseTeamIdentifier(fromCodesignOutput: adHocOutput))
+    }
+
+    func testSwapAndRelaunchScriptEscapesPathsAndHandlesRollback() {
+        let script = UpdateChecker.buildSwapAndRelaunchScript(
+            pid: 4242,
+            newAppPath: "/tmp/slip update/extracted/Slip.app",
+            targetAppPath: "/Applications/Slip's App.app",
+            stagingDirPath: "/tmp/slip update"
+        )
+        XCTAssertTrue(script.contains("PID=4242"))
+        XCTAssertTrue(script.contains("'/tmp/slip update/extracted/Slip.app'"))
+        XCTAssertTrue(script.contains("'/Applications/Slip'\\''s App.app'"))
+        XCTAssertTrue(script.contains("open -n '/Applications/Slip'\\''s App.app'"))
+        XCTAssertTrue(script.contains(".update-backup"))
+    }
 }

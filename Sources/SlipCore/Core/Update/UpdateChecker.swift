@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import SwiftUI
 
 public struct SemanticVersion: Comparable, Equatable, Sendable {
     public let major: Int
@@ -42,7 +43,6 @@ public struct SemanticVersion: Comparable, Equatable, Sendable {
         case (nil, nil):
             return false
         case (_?, nil):
-            // Prerelease is older than stable release (e.g. 1.0.0-rc.1 < 1.0.0)
             return true
         case (nil, _?):
             return false
@@ -85,7 +85,18 @@ public enum UpdateState: Equatable {
     case checking
     case upToDate(currentVersion: String)
     case updateAvailable(ReleaseInfo)
+    case downloading(release: ReleaseInfo, progress: Double)
+    case installing(release: ReleaseInfo)
     case error(String)
+
+    public var isBusy: Bool {
+        switch self {
+        case .checking, .downloading, .installing:
+            return true
+        default:
+            return false
+        }
+    }
 }
 
 public enum UpdateCheckerError: LocalizedError {
@@ -93,6 +104,13 @@ public enum UpdateCheckerError: LocalizedError {
     case noReleasePublished
     case httpError(Int)
     case invalidPayload
+    case downloadFailed(String)
+    case extractionFailed
+    case appBundleNotFound
+    case signatureVerificationFailed
+    case bundleIdentifierMismatch(expected: String, actual: String)
+    case teamIdentifierMismatch(expected: String, actual: String)
+    case installLaunchFailed
 
     public var errorDescription: String? {
         switch self {
@@ -104,6 +122,20 @@ public enum UpdateCheckerError: LocalizedError {
             return "\(L10n.t("update.err_http")) (\(code))"
         case .invalidPayload:
             return L10n.t("update.err_invalid_payload")
+        case .downloadFailed(let detail):
+            return "\(L10n.t("update.err_download")): \(detail)"
+        case .extractionFailed:
+            return L10n.t("update.err_extract")
+        case .appBundleNotFound:
+            return L10n.t("update.err_no_app")
+        case .signatureVerificationFailed:
+            return L10n.t("update.err_signature")
+        case .bundleIdentifierMismatch:
+            return L10n.t("update.err_bundle_id")
+        case .teamIdentifierMismatch:
+            return L10n.t("update.err_team_id")
+        case .installLaunchFailed:
+            return L10n.t("update.err_install")
         }
     }
 }
@@ -140,6 +172,60 @@ private struct GitHubReleaseResponse: Decodable {
     }
 }
 
+private final class UpdateDownloadDelegate: NSObject, URLSessionDownloadDelegate {
+    let onProgress: (Double) -> Void
+    let onFinished: (Result<URL, Error>) -> Void
+
+    init(
+        onProgress: @escaping (Double) -> Void,
+        onFinished: @escaping (Result<URL, Error>) -> Void
+    ) {
+        self.onProgress = onProgress
+        self.onFinished = onFinished
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        guard totalBytesExpectedToWrite > 0 else { return }
+        let ratio = min(max(Double(totalBytesWritten) / Double(totalBytesExpectedToWrite), 0.0), 1.0)
+        onProgress(ratio)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didFinishDownloadingTo location: URL
+    ) {
+        if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            onFinished(.failure(UpdateCheckerError.httpError(http.statusCode)))
+            return
+        }
+        // Move immediately out of URLSession's ephemeral temp location before returning
+        let stagingDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("slip-update-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+            let dest = stagingDir.appendingPathComponent("update.zip")
+            try FileManager.default.moveItem(at: location, to: dest)
+            onFinished(.success(dest))
+        } catch {
+            try? FileManager.default.removeItem(at: stagingDir)
+            onFinished(.failure(error))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error {
+            onFinished(.failure(error))
+        }
+    }
+}
+
 public final class UpdateChecker: ObservableObject {
     public static let defaultRepository = "shy1118999/slip"
     public static let defaultCheckInterval: TimeInterval = 86_400
@@ -150,6 +236,9 @@ public final class UpdateChecker: ObservableObject {
     private let settings: SlipSettings
     private let session: URLSession
     private var isCheckingInFlight = false
+    private var activeDownloadSession: URLSession?
+    private var activeDownloadTask: URLSessionDownloadTask?
+    private var progressWindow: NSWindow?
 
     @Published public private(set) var state: UpdateState = .idle
     @Published public private(set) var availableRelease: ReleaseInfo?
@@ -165,6 +254,10 @@ public final class UpdateChecker: ObservableObject {
 
     public var releasesPageURL: URL {
         URL(string: "https://github.com/\(repository)/releases")!
+    }
+
+    public var supportsInAppInstall: Bool {
+        Bundle.main.bundleURL.pathExtension.lowercased() == "app"
     }
 
     public init(
@@ -261,7 +354,8 @@ public final class UpdateChecker: ObservableObject {
     }
 
     private static func selectPreferredAssetURL(from assets: [GitHubReleaseResponse.Asset]) -> URL? {
-        let preferredExtensions = [".dmg", ".zip", ".pkg"]
+        // Prefer .zip first because in-app self-update extracts .zip archives directly with ditto
+        let preferredExtensions = [".zip", ".dmg", ".pkg"]
         for ext in preferredExtensions {
             if let match = assets.first(where: { $0.name.lowercased().hasSuffix(ext) }),
                let url = URL(string: match.browserDownloadURL) {
@@ -269,6 +363,60 @@ public final class UpdateChecker: ObservableObject {
             }
         }
         return nil
+    }
+
+    public static func parseTeamIdentifier(fromCodesignOutput output: String) -> String? {
+        for line in output.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("TeamIdentifier=") {
+                let value = String(trimmed.dropFirst("TeamIdentifier=".count))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !value.isEmpty && value.lowercased() != "not set" {
+                    return value
+                }
+            }
+        }
+        return nil
+    }
+
+    public static func buildSwapAndRelaunchScript(
+        pid: Int32,
+        newAppPath: String,
+        targetAppPath: String,
+        stagingDirPath: String
+    ) -> String {
+        let qNew = shellQuoted(newAppPath)
+        let qTarget = shellQuoted(targetAppPath)
+        let qBackup = shellQuoted(targetAppPath + ".update-backup")
+        let qStaging = shellQuoted(stagingDirPath)
+        return """
+        #!/bin/sh
+        PID=\(pid)
+        i=0
+        while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 100 ]; do
+            sleep 0.1
+            i=$((i + 1))
+        done
+        rm -rf \(qBackup)
+        if [ -d \(qTarget) ]; then
+            mv \(qTarget) \(qBackup) || exit 1
+        fi
+        if mv \(qNew) \(qTarget); then
+            rm -rf \(qBackup)
+            rm -rf \(qStaging)
+            open -n \(qTarget)
+        else
+            if [ -d \(qBackup) ]; then
+                mv \(qBackup) \(qTarget)
+            fi
+            rm -rf \(qStaging)
+            exit 1
+        fi
+        """
+    }
+
+    private static func shellQuoted(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     public func scheduleAutomaticCheckIfNeeded(delaySeconds: TimeInterval = 5.0) {
@@ -299,7 +447,7 @@ public final class UpdateChecker: ObservableObject {
             }
         }
 
-        guard !isCheckingInFlight else {
+        guard !isCheckingInFlight, !state.isBusy else {
             completion?(state)
             return
         }
@@ -375,6 +523,213 @@ public final class UpdateChecker: ObservableObject {
         task.resume()
     }
 
+    /// Downloads the release `.zip` inside the app, verifies signature & identity, swaps the bundle atomically, and relaunches.
+    public func installUpdate(for release: ReleaseInfo, showProgressWindow: Bool = false) {
+        guard let downloadURL = release.downloadURL,
+              downloadURL.pathExtension.lowercased() == "zip",
+              supportsInAppInstall else {
+            openDownload(for: release)
+            return
+        }
+
+        cancelDownload()
+        state = .downloading(release: release, progress: 0)
+        if showProgressWindow {
+            presentProgressWindow()
+        }
+
+        let delegate = UpdateDownloadDelegate(
+            onProgress: { [weak self] progress in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    if case .downloading = self.state {
+                        self.state = .downloading(release: release, progress: progress)
+                    }
+                }
+            },
+            onFinished: { [weak self] result in
+                guard let self else { return }
+                DispatchQueue.main.async {
+                    self.activeDownloadTask = nil
+                    self.activeDownloadSession?.finishTasksAndInvalidate()
+                    self.activeDownloadSession = nil
+                }
+
+                switch result {
+                case .failure(let error):
+                    let nsError = error as NSError
+                    if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+                        DispatchQueue.main.async {
+                            self.dismissProgressWindow()
+                            self.state = .updateAvailable(release)
+                        }
+                        return
+                    }
+                    DispatchQueue.main.async {
+                        self.dismissProgressWindow()
+                        self.state = .error(UpdateCheckerError.downloadFailed(error.localizedDescription).localizedDescription)
+                        if showProgressWindow {
+                            self.presentManualCheckResult(self.state)
+                        }
+                    }
+
+                case .success(let zipURL):
+                    DispatchQueue.main.async {
+                        self.state = .installing(release: release)
+                    }
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        do {
+                            try self.extractVerifyAndRelaunch(zipURL: zipURL)
+                        } catch {
+                            let stagingDir = zipURL.deletingLastPathComponent()
+                            try? FileManager.default.removeItem(at: stagingDir)
+                            DispatchQueue.main.async {
+                                self.dismissProgressWindow()
+                                self.state = .error(error.localizedDescription)
+                                if showProgressWindow {
+                                    self.presentManualCheckResult(self.state)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        )
+
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 300
+        let downloadSession = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        var request = URLRequest(url: downloadURL)
+        request.setValue("Slip/\(currentVersion) (macOS)", forHTTPHeaderField: "User-Agent")
+
+        let task = downloadSession.downloadTask(with: request)
+        self.activeDownloadSession = downloadSession
+        self.activeDownloadTask = task
+        task.resume()
+    }
+
+    public func cancelDownload() {
+        activeDownloadTask?.cancel()
+        activeDownloadTask = nil
+        activeDownloadSession?.invalidateAndCancel()
+        activeDownloadSession = nil
+        dismissProgressWindow()
+        if let release = availableRelease, case .downloading = state {
+            state = .updateAvailable(release)
+        }
+    }
+
+    private func extractVerifyAndRelaunch(zipURL: URL) throws {
+        let stagingDir = zipURL.deletingLastPathComponent()
+        let extractDir = stagingDir.appendingPathComponent("extracted", isDirectory: true)
+        try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
+
+        // 1. Extract zip with ditto (preserves macOS symlinks, resource forks, and code signatures)
+        let dittoResult = try runTool("/usr/bin/ditto", arguments: ["-x", "-k", zipURL.path, extractDir.path])
+        guard dittoResult.exitCode == 0 else {
+            throw UpdateCheckerError.extractionFailed
+        }
+
+        // 2. Find extracted .app bundle
+        let contents = try FileManager.default.contentsOfDirectory(
+            at: extractDir,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        )
+        guard let newAppURL = contents.first(where: { $0.pathExtension.lowercased() == "app" }) else {
+            throw UpdateCheckerError.appBundleNotFound
+        }
+
+        // Strip quarantine attribute if any
+        _ = try? runTool("/usr/bin/xattr", arguments: ["-dr", "com.apple.quarantine", newAppURL.path])
+
+        // 3. Verify code signature integrity
+        let verifyResult = try runTool("/usr/bin/codesign", arguments: ["--verify", "--deep", "--strict", newAppURL.path])
+        guard verifyResult.exitCode == 0 else {
+            throw UpdateCheckerError.signatureVerificationFailed
+        }
+
+        // 4. Verify CFBundleIdentifier matches running app
+        let currentAppURL = Bundle.main.bundleURL
+        let expectedBundleId = Bundle.main.bundleIdentifier ?? "com.opopai.slip"
+        let actualBundleId = Bundle(url: newAppURL)?.bundleIdentifier ?? ""
+        guard actualBundleId == expectedBundleId else {
+            throw UpdateCheckerError.bundleIdentifierMismatch(expected: expectedBundleId, actual: actualBundleId)
+        }
+
+        // 5. Verify TeamIdentifier matches when running app has a Developer ID signature
+        if let currentTeam = readTeamIdentifier(for: currentAppURL) {
+            let newTeam = readTeamIdentifier(for: newAppURL) ?? ""
+            guard newTeam == currentTeam else {
+                throw UpdateCheckerError.teamIdentifierMismatch(expected: currentTeam, actual: newTeam)
+            }
+        }
+
+        // 6. Check write permission on parent directory (e.g. /Applications)
+        let targetParent = currentAppURL.deletingLastPathComponent()
+        if !FileManager.default.isWritableFile(atPath: targetParent.path) {
+            // Non-admin user without write access to /Applications: reveal extracted app in Finder
+            DispatchQueue.main.async {
+                self.dismissProgressWindow()
+                NSWorkspace.shared.activateFileViewerSelecting([newAppURL])
+                if let release = self.availableRelease {
+                    self.state = .updateAvailable(release)
+                }
+            }
+            return
+        }
+
+        // 7. Write & launch detached swap-and-relaunch script, then terminate current app
+        let scriptText = Self.buildSwapAndRelaunchScript(
+            pid: ProcessInfo.processInfo.processIdentifier,
+            newAppPath: newAppURL.path,
+            targetAppPath: currentAppURL.path,
+            stagingDirPath: stagingDir.path
+        )
+        let scriptURL = stagingDir.appendingPathComponent("apply-update.sh")
+        try scriptText.write(to: scriptURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+
+        let helper = Process()
+        helper.executableURL = URL(fileURLWithPath: "/bin/sh")
+        helper.arguments = [scriptURL.path]
+        helper.standardInput = FileHandle.nullDevice
+        helper.standardOutput = FileHandle.nullDevice
+        helper.standardError = FileHandle.nullDevice
+        do {
+            try helper.run()
+        } catch {
+            throw UpdateCheckerError.installLaunchFailed
+        }
+
+        DispatchQueue.main.async {
+            self.dismissProgressWindow()
+            NSApp.terminate(nil)
+        }
+    }
+
+    private func readTeamIdentifier(for appURL: URL) -> String? {
+        guard let result = try? runTool("/usr/bin/codesign", arguments: ["-dv", appURL.path]) else {
+            return nil
+        }
+        return Self.parseTeamIdentifier(fromCodesignOutput: result.output)
+    }
+
+    private func runTool(_ path: String, arguments: [String]) throws -> (exitCode: Int32, output: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let output = String(data: data, encoding: .utf8) ?? ""
+        return (process.terminationStatus, output)
+    }
+
     public func openDownload(for release: ReleaseInfo) {
         NSWorkspace.shared.open(release.downloadURL ?? release.htmlURL)
     }
@@ -420,7 +775,7 @@ public final class UpdateChecker: ObservableObject {
             if alert.runModal() == .alertSecondButtonReturn {
                 NSWorkspace.shared.open(releasesPageURL)
             }
-        case .idle, .checking:
+        case .idle, .checking, .downloading, .installing:
             break
         }
     }
@@ -439,7 +794,9 @@ public final class UpdateChecker: ObservableObject {
             details += "\n\n\(trimmedNotes)"
         }
         alert.informativeText = details
-        alert.addButton(withTitle: L10n.t("update.download"))
+
+        let canAutoInstall = supportsInAppInstall && release.downloadURL?.pathExtension.lowercased() == "zip"
+        alert.addButton(withTitle: canAutoInstall ? L10n.t("update.install_relaunch") : L10n.t("update.download"))
         alert.addButton(withTitle: L10n.t("update.view_release"))
         alert.addButton(withTitle: L10n.t("update.skip_version"))
         alert.addButton(withTitle: L10n.t("update.later"))
@@ -447,13 +804,119 @@ public final class UpdateChecker: ObservableObject {
         let response = alert.runModal()
         switch response {
         case .alertFirstButtonReturn:
-            openDownload(for: release)
+            if canAutoInstall {
+                installUpdate(for: release, showProgressWindow: true)
+            } else {
+                openDownload(for: release)
+            }
         case .alertSecondButtonReturn:
             openReleasePage(for: release)
         case .alertThirdButtonReturn:
             skipVersion(release.version)
         default:
             break
+        }
+    }
+
+    private func presentProgressWindow() {
+        if progressWindow == nil {
+            let win = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 380, height: 152),
+                styleMask: [.titled, .closable, .fullSizeContentView],
+                backing: .buffered,
+                defer: false
+            )
+            win.title = L10n.t("update.section")
+            win.titleVisibility = .hidden
+            win.titlebarAppearsTransparent = true
+            win.isOpaque = false
+            win.backgroundColor = .clear
+            win.isMovableByWindowBackground = true
+            win.isReleasedWhenClosed = false
+            win.contentView = NSHostingView(rootView: UpdateProgressView(checker: self))
+            win.center()
+            progressWindow = win
+        }
+        LiquidGlassWindowStyler.bringToFront(progressWindow, isStandardWindow: true)
+    }
+
+    private func dismissProgressWindow() {
+        guard let win = progressWindow else { return }
+        win.orderOut(nil)
+        LiquidGlassWindowStyler.handleStandardWindowClosed(win)
+    }
+}
+
+private struct UpdateProgressView: View {
+    @ObservedObject var checker: UpdateChecker
+    @ObservedObject private var l10n = L10n.shared
+
+    var body: some View {
+        ZStack {
+            LiquidGlassBackdrop(material: .popover, cornerRadius: 16, showBorder: true)
+
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 10) {
+                    if let appIcon = Bundle.main.image(forResource: "AppIcon") ?? NSApp.applicationIconImage {
+                        Image(nsImage: appIcon)
+                            .resizable()
+                            .frame(width: 32, height: 32)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(titleText)
+                            .font(.system(size: 14, weight: .semibold))
+                        Text(subtitleText)
+                            .font(.system(size: 12))
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                }
+
+                switch checker.state {
+                case .downloading(_, let progress):
+                    ProgressView(value: progress, total: 1.0)
+                        .progressViewStyle(.linear)
+                case .installing:
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                default:
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                }
+
+                HStack {
+                    Spacer()
+                    if case .downloading = checker.state {
+                        Button(l10n.string(for: "action.cancel")) {
+                            checker.cancelDownload()
+                        }
+                    }
+                }
+            }
+            .padding(20)
+        }
+        .frame(width: 380, height: 152)
+    }
+
+    private var titleText: String {
+        switch checker.state {
+        case .downloading(let release, _):
+            return String(format: l10n.string(for: "update.downloading_title"), release.version)
+        case .installing(let release):
+            return String(format: l10n.string(for: "update.installing_title"), release.version)
+        default:
+            return l10n.string(for: "update.section")
+        }
+    }
+
+    private var subtitleText: String {
+        switch checker.state {
+        case .downloading(_, let progress):
+            return String(format: l10n.string(for: "update.downloading_pct"), Int(round(progress * 100)))
+        case .installing:
+            return l10n.string(for: "update.installing_msg")
+        default:
+            return ""
         }
     }
 }

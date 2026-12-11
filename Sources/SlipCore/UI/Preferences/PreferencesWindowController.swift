@@ -436,13 +436,21 @@ private struct PreferencesView: View {
                     Spacer()
 
                     if case .updateAvailable(let release) = updateChecker.state {
+                        let canAutoInstall = updateChecker.supportsInAppInstall && release.downloadURL?.pathExtension.lowercased() == "zip"
                         LiquidGlassPillButton(
-                            title: l10n.string(for: "update.download"),
+                            title: canAutoInstall ? l10n.string(for: "update.install_relaunch") : l10n.string(for: "update.download"),
                             systemImage: "arrow.down.circle.fill",
                             accent: .accentColor,
                             isActive: true
                         ) {
-                            updateChecker.openDownload(for: release)
+                            updateChecker.installUpdate(for: release, showProgressWindow: false)
+                        }
+                    } else if case .downloading = updateChecker.state {
+                        LiquidGlassPillButton(
+                            title: l10n.string(for: "action.cancel"),
+                            systemImage: "xmark"
+                        ) {
+                            updateChecker.cancelDownload()
                         }
                     }
 
@@ -452,7 +460,15 @@ private struct PreferencesView: View {
                     ) {
                         updateChecker.checkForUpdates(manual: true)
                     }
-                    .disabled(updateChecker.state == .checking)
+                    .disabled(updateChecker.state.isBusy)
+                }
+
+                if case .downloading(_, let progress) = updateChecker.state {
+                    ProgressView(value: progress, total: 1.0)
+                        .progressViewStyle(.linear)
+                } else if case .installing = updateChecker.state {
+                    ProgressView()
+                        .progressViewStyle(.linear)
                 }
             }
         }
@@ -491,6 +507,14 @@ private struct PreferencesView: View {
                     .foregroundColor(.accentColor)
             }
             .buttonStyle(.plain)
+        case .downloading(_, let progress):
+            Text(String(format: l10n.string(for: "update.downloading_pct"), Int(round(progress * 100))))
+                .font(.system(size: 11.5))
+                .foregroundColor(.accentColor)
+        case .installing:
+            Text(l10n.string(for: "update.installing_msg"))
+                .font(.system(size: 11.5))
+                .foregroundColor(.accentColor)
         case .error(let message):
             Text(message)
                 .font(.system(size: 11.5))
