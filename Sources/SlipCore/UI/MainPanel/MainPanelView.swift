@@ -15,6 +15,18 @@ public struct MainPanelView: View {
     @State private var editPinboardColor: PinboardColorToken = .blue
     @State private var renameDraft: String = ""
     @State private var editTextDraft: String = ""
+    @State private var filterMenuAnchor = MenuAnchorBox()
+
+    private static let pinboardDropTypes: [UTType] = [
+        UTType(exportedAs: "com.opopai.slip.clip-id"),
+        .plainText,
+        .utf8PlainText,
+        .url,
+        .fileURL,
+        .image,
+        .png,
+        .data
+    ]
 
     public init(viewModel: MainPanelViewModel) {
         self.viewModel = viewModel
@@ -219,18 +231,14 @@ public struct MainPanelView: View {
                                     viewModel.editingPinboard = pb
                                 }
                             )
-                            .contextMenu {
-                                Button(l10n.string(for: "panel.edit_pinboard")) {
-                                    editPinboardName = pb.name
-                                    editPinboardColor = pb.colorToken
-                                    viewModel.editingPinboard = pb
-                                }
-                                Divider()
-                                Button(l10n.string(for: "panel.delete_pinboard"), role: .destructive) {
-                                    viewModel.deletePinboard(id: pb.id)
-                                }
-                            }
-                            .onDrop(of: [UTType(exportedAs: "com.slip.clip-id")], isTargeted: Binding(
+                            .overlay(
+                                NativeRightClickMenuOverlay(
+                                    onBeforeShow: { viewModel.isPresentingMenu = true },
+                                    onAfterHide: { viewModel.isPresentingMenu = false },
+                                    menuBuilder: { buildPinboardContextMenu(for: pb) }
+                                )
+                            )
+                            .onDrop(of: Self.pinboardDropTypes, isTargeted: Binding(
                                 get: { hoveredPinboardId == pb.id },
                                 set: { hoveredPinboardId = $0 ? pb.id : nil }
                             )) { providers in
@@ -259,52 +267,18 @@ public struct MainPanelView: View {
                 Spacer()
 
                 let isFiltered = (viewModel.typeFilter != nil || viewModel.sourceAppFilter != nil)
-                Menu {
-                    Section(l10n.string(for: "panel.filter_type")) {
-                        Button(viewModel.typeFilter == nil ? "✓ \(l10n.string(for: "panel.filter_all_types"))" : l10n.string(for: "panel.filter_all_types")) {
-                            viewModel.typeFilter = nil
-                        }
-                        ForEach(ClipItemType.allCases) { t in
-                            Button(viewModel.typeFilter == t ? "✓ \(t.displayName)" : t.displayName) {
-                                viewModel.typeFilter = t
-                            }
-                        }
-                    }
-                    if !viewModel.distinctSourceApps.isEmpty {
-                        Section(l10n.string(for: "panel.filter_app")) {
-                            Button(viewModel.sourceAppFilter == nil ? "✓ \(l10n.string(for: "panel.filter_all_apps"))" : l10n.string(for: "panel.filter_all_apps")) {
-                                viewModel.sourceAppFilter = nil
-                            }
-                            ForEach(viewModel.distinctSourceApps) { app in
-                                Button(viewModel.sourceAppFilter == app.bundleId ? "✓ \(app.appName)" : app.appName) {
-                                    viewModel.sourceAppFilter = app.bundleId
-                                }
-                            }
-                        }
-                    }
-                } label: {
-                    Image(systemName: isFiltered ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundColor(isFiltered ? .accentColor : .primary.opacity(0.78))
-                        .frame(width: 28, height: 28)
-                        .background(
-                            Circle().fill(
-                                isFiltered
-                                    ? Color.accentColor.opacity(0.20)
-                                    : (colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.045))
-                            )
-                        )
-                        .overlay(
-                            Circle().strokeBorder(
-                                colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.10),
-                                lineWidth: 0.8
-                            )
-                        )
+                LiquidGlassIconButton(
+                    systemImage: isFiltered ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease",
+                    isActive: isFiltered,
+                    helpText: l10n.string(for: "panel.filter_tooltip")
+                ) {
+                    filterMenuAnchor.popUp(
+                        menu: buildFilterMenu(),
+                        onBeforeShow: { viewModel.isPresentingMenu = true },
+                        onAfterHide: { viewModel.isPresentingMenu = false }
+                    )
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help(l10n.string(for: "panel.filter_tooltip"))
+                .background(MenuAnchorCaptureView(box: filterMenuAnchor))
 
                 LiquidGlassIconButton(
                     systemImage: "qrcode",
@@ -414,6 +388,15 @@ public struct MainPanelView: View {
                                         viewModel.selectSingle(index: idx)
                                     }
                                     viewModel.deleteSelected()
+                                },
+                                onDragStart: {
+                                    viewModel.draggingClipId = item.id
+                                },
+                                onMenuWillShow: {
+                                    viewModel.isPresentingMenu = true
+                                },
+                                onMenuDidHide: {
+                                    viewModel.isPresentingMenu = false
                                 }
                             )
                             .id(item.id)
@@ -461,14 +444,77 @@ public struct MainPanelView: View {
         .frame(height: SlipDesign.bottomBarHeight)
     }
 
+    private func buildPinboardContextMenu(for pb: Pinboard) -> NSMenu {
+        let menu = NSMenu()
+        menu.addItem(ClosureMenuItem(title: l10n.string(for: "panel.edit_pinboard")) {
+            editPinboardName = pb.name
+            editPinboardColor = pb.colorToken
+            viewModel.editingPinboard = pb
+        })
+        menu.addItem(.separator())
+        menu.addItem(ClosureMenuItem(title: l10n.string(for: "panel.delete_pinboard"), isDestructive: true) {
+            viewModel.deletePinboard(id: pb.id)
+        })
+        return menu
+    }
+
+    private func buildFilterMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.addItem(NSMenuItem.sectionHeader(title: l10n.string(for: "panel.filter_type")))
+        menu.addItem(ClosureMenuItem(
+            title: l10n.string(for: "panel.filter_all_types"),
+            isChecked: viewModel.typeFilter == nil
+        ) {
+            viewModel.typeFilter = nil
+        })
+        for t in ClipItemType.allCases {
+            menu.addItem(ClosureMenuItem(
+                title: t.displayName,
+                isChecked: viewModel.typeFilter == t
+            ) {
+                viewModel.typeFilter = t
+            })
+        }
+
+        if !viewModel.distinctSourceApps.isEmpty {
+            menu.addItem(.separator())
+            menu.addItem(NSMenuItem.sectionHeader(title: l10n.string(for: "panel.filter_app")))
+            menu.addItem(ClosureMenuItem(
+                title: l10n.string(for: "panel.filter_all_apps"),
+                isChecked: viewModel.sourceAppFilter == nil
+            ) {
+                viewModel.sourceAppFilter = nil
+            })
+            for app in viewModel.distinctSourceApps {
+                menu.addItem(ClosureMenuItem(
+                    title: app.appName,
+                    isChecked: viewModel.sourceAppFilter == app.bundleId
+                ) {
+                    viewModel.sourceAppFilter = app.bundleId
+                })
+            }
+        }
+        return menu
+    }
+
     private func handleDropOntoPinboard(providers: [NSItemProvider], pinboardId: String) -> Bool {
+        // Fast, zero-latency in-process drag resolution (works reliably for all clip types including images/files)
+        if let clipId = viewModel.draggingClipId {
+            viewModel.draggingClipId = nil
+            let ids = viewModel.selectedIds.contains(clipId) ? Array(viewModel.selectedIds) : [clipId]
+            viewModel.pinItems(ids, toPinboard: pinboardId)
+            SoundFeedback.playCopy(settings: viewModel.settings)
+            return true
+        }
+
         for provider in providers {
-            if provider.hasItemConformingToTypeIdentifier("com.slip.clip-id") {
-                provider.loadDataRepresentation(forTypeIdentifier: "com.slip.clip-id") { data, _ in
+            if provider.hasItemConformingToTypeIdentifier("com.opopai.slip.clip-id") {
+                provider.loadDataRepresentation(forTypeIdentifier: "com.opopai.slip.clip-id") { data, _ in
                     guard let data, let clipId = String(data: data, encoding: .utf8) else { return }
                     DispatchQueue.main.async {
                         let ids = viewModel.selectedIds.contains(clipId) ? Array(viewModel.selectedIds) : [clipId]
                         viewModel.pinItems(ids, toPinboard: pinboardId)
+                        SoundFeedback.playCopy(settings: viewModel.settings)
                     }
                 }
                 return true

@@ -23,6 +23,9 @@ public struct ClipCardView: View {
     public let onPinAsStickyNote: () -> Void
     public let onShareLAN: () -> Void
     public let onDelete: () -> Void
+    public let onDragStart: () -> Void
+    public let onMenuWillShow: () -> Void
+    public let onMenuDidHide: () -> Void
 
     @State private var loadedImage: NSImage?
     @State private var imageLoadFailed: Bool = false
@@ -80,36 +83,16 @@ public struct ClipCardView: View {
             onClick(cmdPressed)
         }
         .onDrag {
-            makeDragItemProvider()
+            onDragStart()
+            return makeDragItemProvider()
         }
-        .contextMenu {
-            Button(L10n.t("action.paste")) { onPaste() }
-            Button(L10n.t("action.paste_plain")) { onPastePlainText() }
-            Button(L10n.t("action.quick_look")) { onQuickLook() }
-            Divider()
-            if item.type == .text || item.type == .rtf {
-                Button(L10n.t("action.edit_text")) { onEditText() }
-            }
-            Button(L10n.t("action.rename")) { onRename() }
-            if !pinboards.isEmpty {
-                Menu(L10n.t("action.pin_to")) {
-                    ForEach(pinboards) { pb in
-                        Button(pb.name) { onPinToPinboard(pb.id) }
-                    }
-                }
-            }
-            Divider()
-            Button(L10n.t("action.add_stack")) { onAddToPasteStack() }
-            Button(L10n.t("action.pin_note")) { onPinAsStickyNote() }
-            Button(L10n.t("action.share_lan")) { onShareLAN() }
-            Divider()
-            Button(
-                currentGroup == .history ? L10n.t("action.delete_history") : L10n.t("action.remove_pinboard"),
-                role: .destructive
-            ) {
-                onDelete()
-            }
-        }
+        .overlay(
+            NativeRightClickMenuOverlay(
+                onBeforeShow: onMenuWillShow,
+                onAfterHide: onMenuDidHide,
+                menuBuilder: { buildContextMenu() }
+            )
+        )
         .task(id: "\(item.thumbBlobId ?? "")|\(item.imageBlobId ?? "")|\(item.linkFaviconBlobId ?? "")") {
             await loadCardImages()
         }
@@ -378,9 +361,46 @@ public struct ClipCardView: View {
         }
     }
 
+    private func buildContextMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.addItem(ClosureMenuItem(title: L10n.t("action.paste")) { onPaste() })
+        menu.addItem(ClosureMenuItem(title: L10n.t("action.paste_plain")) { onPastePlainText() })
+        menu.addItem(ClosureMenuItem(title: L10n.t("action.quick_look")) { onQuickLook() })
+        menu.addItem(.separator())
+
+        if item.type == .text || item.type == .rtf {
+            menu.addItem(ClosureMenuItem(title: L10n.t("action.edit_text")) { onEditText() })
+        }
+        menu.addItem(ClosureMenuItem(title: L10n.t("action.rename")) { onRename() })
+
+        if !pinboards.isEmpty {
+            let pinItem = NSMenuItem(title: L10n.t("action.pin_to"), action: nil, keyEquivalent: "")
+            let pinSubmenu = NSMenu()
+            for pb in pinboards {
+                pinSubmenu.addItem(ClosureMenuItem(title: pb.name) {
+                    onPinToPinboard(pb.id)
+                })
+            }
+            pinItem.submenu = pinSubmenu
+            menu.addItem(pinItem)
+        }
+
+        menu.addItem(.separator())
+        menu.addItem(ClosureMenuItem(title: L10n.t("action.add_stack")) { onAddToPasteStack() })
+        menu.addItem(ClosureMenuItem(title: L10n.t("action.pin_note")) { onPinAsStickyNote() })
+        menu.addItem(ClosureMenuItem(title: L10n.t("action.share_lan")) { onShareLAN() })
+        menu.addItem(.separator())
+
+        let deleteTitle = currentGroup == .history
+            ? L10n.t("action.delete_history")
+            : L10n.t("action.remove_pinboard")
+        menu.addItem(ClosureMenuItem(title: deleteTitle, isDestructive: true) { onDelete() })
+        return menu
+    }
+
     private func makeDragItemProvider() -> NSItemProvider {
         let provider = NSItemProvider()
-        provider.registerDataRepresentation(forTypeIdentifier: "com.slip.clip-id", visibility: .ownProcess) { completion in
+        provider.registerDataRepresentation(forTypeIdentifier: "com.opopai.slip.clip-id", visibility: .all) { completion in
             completion(Data(item.id.utf8), nil)
             return nil
         }

@@ -19,6 +19,7 @@ public final class MainPanelController: NSObject, NSWindowDelegate {
     private var bannerCancellable: AnyCancellable?
     private var isShowing: Bool = false
     private var animationGeneration: Int = 0
+    private var lastClosedHistorySignature: String?
 
     public var isQuickLookOpen: (() -> Bool)?
     public var onWillHide: (() -> Void)?
@@ -34,8 +35,9 @@ public final class MainPanelController: NSObject, NSWindowDelegate {
         )
         super.init()
 
-        // .popUpMenu sits cleanly above the macOS Dock so the panel sits flush at screen bottom
-        panel.level = .popUpMenu
+        // .statusBar (25) sits above the macOS Dock (20) and full-screen apps via .fullScreenAuxiliary,
+        // while staying cleanly BELOW NSMenu / .popUpMenu (101) so context & filter menus always appear on top.
+        panel.level = .statusBar
         // .moveToActiveSpace prevents macOS WindowServer from flashing the panel across Space swipes
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle]
         panel.animationBehavior = .none
@@ -109,9 +111,13 @@ public final class MainPanelController: NSObject, NSWindowDelegate {
         viewModel.refreshAccessibilityBanner()
         viewModel.reloadAll()
         viewModel.isSearchFocused = false
-        viewModel.focusedIndex = 0
-        viewModel.selectedIds.removeAll()
-        viewModel.requestScrollToStart()
+        let currentHistorySignature = viewModel.latestHistorySignature()
+        let hasNewContent = (lastClosedHistorySignature == nil) || (currentHistorySignature != lastClosedHistorySignature)
+        if hasNewContent {
+            viewModel.focusedIndex = 0
+            viewModel.selectedIds.removeAll()
+            viewModel.requestScrollToStart()
+        }
 
         guard let screen = targetScreen() else { return }
         // Flush to the absolute bottom of the screen, full screen width (covers Dock like Paste)
@@ -174,6 +180,8 @@ public final class MainPanelController: NSObject, NSWindowDelegate {
 
     public func hide(animated: Bool = true) {
         guard panel.isVisible || isShowing else { return }
+        lastClosedHistorySignature = viewModel.latestHistorySignature()
+        viewModel.draggingClipId = nil
         // Set isShowing = false BEFORE onWillHide so QuickLook's onDidClose -> refocusPanel() sees the panel is hiding!
         isShowing = false
         animationGeneration += 1
@@ -232,7 +240,7 @@ public final class MainPanelController: NSObject, NSWindowDelegate {
     }
 
     public func windowDidResignKey(_ notification: Notification) {
-        if isQuickLookOpen?() == true { return }
+        if isQuickLookOpen?() == true || viewModel.isPresentingMenu { return }
         if !viewModel.isPinnedWindow &&
             viewModel.renamingItem == nil &&
             viewModel.editingItem == nil &&

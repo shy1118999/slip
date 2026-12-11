@@ -191,4 +191,29 @@ final class QARegressionTests: XCTestCase {
         XCTAssertEqual(reloaded.syncPeers[0].name, "MacBook Pro")
         XCTAssertEqual(reloaded.syncPeers[1].name, "Mac Studio")
     }
+
+    func testMainPanelHistorySignatureDetectsNewAndRecopiedClips() throws {
+        let suite = "slip.qa.panel.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SlipSettings(defaults: defaults)
+        let pasteEngine = PasteEngine(database: db, blobStorage: blobStorage, settings: settings)
+        let vm = MainPanelViewModel(database: db, blobStorage: blobStorage, pasteEngine: pasteEngine, settings: settings)
+
+        let item1 = ClipItem(contentHash: "sig-1", type: .text, plainText: "First", lastUsedAt: 1000)
+        try db.upsertClipItem(item1)
+        let sig1 = vm.latestHistorySignature()
+        XCTAssertEqual(sig1, vm.latestHistorySignature())
+
+        // Copying a newer item changes the head signature (triggers scroll-to-start)
+        let item2 = ClipItem(contentHash: "sig-2", type: .text, plainText: "Second", lastUsedAt: 2000)
+        try db.upsertClipItem(item2)
+        let sig2 = vm.latestHistorySignature()
+        XCTAssertNotEqual(sig1, sig2)
+
+        // Re-copying the top item bumps lastUsedAt and also changes signature
+        try db.touchLastUsed(itemId: item2.id)
+        let sig3 = vm.latestHistorySignature()
+        XCTAssertNotEqual(sig2, sig3)
+    }
 }

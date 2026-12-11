@@ -37,5 +37,18 @@
         <key>NSAllowsArbitraryLoads</key>
         <true/>
     </dict>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>com.opopai.slip.clip-id</string>
+            <key>UTTypeDescription</key>
+            <string>Slip Clipboard Item Identifier</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.data</string>
+            </array>
+        </dict>
+    </array>
 </dict>
 </plist>

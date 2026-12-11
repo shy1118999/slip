@@ -37,6 +37,8 @@ public final class MainPanelViewModel: ObservableObject {
     @Published public var isPinnedWindow: Bool = false
     @Published public var isSearchFocused: Bool = false
     @Published public var showAccessibilityBanner: Bool = false
+    public var isPresentingMenu: Bool = false
+    public var draggingClipId: String?
 
     // Modal editors
     @Published public var renamingItem: ClipItem?
@@ -95,6 +97,11 @@ public final class MainPanelViewModel: ObservableObject {
 
     public func requestScrollToStart() {
         scrollToStartToken &+= 1
+    }
+
+    public func latestHistorySignature() -> String {
+        guard let top = (try? database.fetchHistory(limit: 1))?.first else { return "" }
+        return "\(top.id)|\(top.lastUsedAt)"
     }
 
     public func reloadItems() {
