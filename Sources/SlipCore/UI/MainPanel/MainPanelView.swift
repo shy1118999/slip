@@ -234,8 +234,8 @@ public struct MainPanelView: View {
                             .overlay(
                                 NativeRightClickMenuOverlay(
                                     onBeforeShow: { viewModel.isPresentingMenu = true },
-                                    onAfterHide: { viewModel.isPresentingMenu = false },
-                                    menuBuilder: { buildPinboardContextMenu(for: pb) }
+                                    onAfterHide: { clickedOutside in handleMenuDismissed(clickedOutside: clickedOutside) },
+                                    entriesBuilder: { buildPinboardContextMenuEntries(for: pb) }
                                 )
                             )
                             .onDrop(of: Self.pinboardDropTypes, isTargeted: Binding(
@@ -273,9 +273,9 @@ public struct MainPanelView: View {
                     helpText: l10n.string(for: "panel.filter_tooltip")
                 ) {
                     filterMenuAnchor.popUp(
-                        menu: buildFilterMenu(),
+                        entries: buildFilterMenuEntries(),
                         onBeforeShow: { viewModel.isPresentingMenu = true },
-                        onAfterHide: { viewModel.isPresentingMenu = false }
+                        onAfterHide: { clickedOutside in handleMenuDismissed(clickedOutside: clickedOutside) }
                     )
                 }
                 .background(MenuAnchorCaptureView(box: filterMenuAnchor))
@@ -395,8 +395,8 @@ public struct MainPanelView: View {
                                 onMenuWillShow: {
                                     viewModel.isPresentingMenu = true
                                 },
-                                onMenuDidHide: {
-                                    viewModel.isPresentingMenu = false
+                                onMenuDidHide: { clickedOutside in
+                                    handleMenuDismissed(clickedOutside: clickedOutside)
                                 }
                             )
                             .id(item.id)
@@ -444,31 +444,47 @@ public struct MainPanelView: View {
         .frame(height: SlipDesign.bottomBarHeight)
     }
 
-    private func buildPinboardContextMenu(for pb: Pinboard) -> NSMenu {
-        let menu = NSMenu()
-        menu.addItem(ClosureMenuItem(title: l10n.string(for: "panel.edit_pinboard")) {
-            editPinboardName = pb.name
-            editPinboardColor = pb.colorToken
-            viewModel.editingPinboard = pb
-        })
-        menu.addItem(.separator())
-        menu.addItem(ClosureMenuItem(title: l10n.string(for: "panel.delete_pinboard"), isDestructive: true) {
-            viewModel.deletePinboard(id: pb.id)
-        })
-        return menu
+    private func handleMenuDismissed(clickedOutside: Bool) {
+        viewModel.isPresentingMenu = false
+        if clickedOutside {
+            if !viewModel.isPinnedWindow &&
+                viewModel.renamingItem == nil &&
+                viewModel.editingItem == nil &&
+                !viewModel.showingNewPinboardSheet &&
+                viewModel.editingPinboard == nil {
+                viewModel.onHidePanel?()
+            }
+        } else {
+            viewModel.onRefocusPanel?()
+        }
     }
 
-    private func buildFilterMenu() -> NSMenu {
-        let menu = NSMenu()
-        menu.addItem(NSMenuItem.sectionHeader(title: l10n.string(for: "panel.filter_type")))
-        menu.addItem(ClosureMenuItem(
-            title: l10n.string(for: "panel.filter_all_types"),
-            isChecked: viewModel.typeFilter == nil
-        ) {
-            viewModel.typeFilter = nil
-        })
+    private func buildPinboardContextMenuEntries(for pb: Pinboard) -> [FloatingMenuEntry] {
+        [
+            .item(title: l10n.string(for: "panel.edit_pinboard"), systemImage: "pencil") {
+                editPinboardName = pb.name
+                editPinboardColor = pb.colorToken
+                viewModel.editingPinboard = pb
+            },
+            .separator(),
+            .item(title: l10n.string(for: "panel.delete_pinboard"), systemImage: "trash", isDestructive: true) {
+                viewModel.deletePinboard(id: pb.id)
+            }
+        ]
+    }
+
+    private func buildFilterMenuEntries() -> [FloatingMenuEntry] {
+        var entries: [FloatingMenuEntry] = [
+            .sectionHeader(title: l10n.string(for: "panel.filter_type")),
+            .item(
+                title: l10n.string(for: "panel.filter_all_types"),
+                isChecked: viewModel.typeFilter == nil
+            ) {
+                viewModel.typeFilter = nil
+            }
+        ]
         for t in ClipItemType.allCases {
-            menu.addItem(ClosureMenuItem(
+            entries.append(.item(
                 title: t.displayName,
                 isChecked: viewModel.typeFilter == t
             ) {
@@ -477,24 +493,35 @@ public struct MainPanelView: View {
         }
 
         if !viewModel.distinctSourceApps.isEmpty {
-            menu.addItem(.separator())
-            menu.addItem(NSMenuItem.sectionHeader(title: l10n.string(for: "panel.filter_app")))
-            menu.addItem(ClosureMenuItem(
-                title: l10n.string(for: "panel.filter_all_apps"),
-                isChecked: viewModel.sourceAppFilter == nil
-            ) {
-                viewModel.sourceAppFilter = nil
-            })
+            entries.append(.separator())
+            var appChildren: [FloatingMenuEntry] = [
+                .item(
+                    title: l10n.string(for: "panel.filter_all_apps"),
+                    isChecked: viewModel.sourceAppFilter == nil
+                ) {
+                    viewModel.sourceAppFilter = nil
+                }
+            ]
             for app in viewModel.distinctSourceApps {
-                menu.addItem(ClosureMenuItem(
+                appChildren.append(.item(
                     title: app.appName,
                     isChecked: viewModel.sourceAppFilter == app.bundleId
                 ) {
                     viewModel.sourceAppFilter = app.bundleId
                 })
             }
+            let activeAppName = viewModel.distinctSourceApps
+                .first(where: { $0.bundleId == viewModel.sourceAppFilter })?.appName
+            let submenuTitle = activeAppName.map { "\(l10n.string(for: "panel.filter_app")) · \($0)" }
+                ?? l10n.string(for: "panel.filter_app")
+            entries.append(.submenu(
+                id: "filter-source-app",
+                title: submenuTitle,
+                systemImage: "app.badge",
+                children: appChildren
+            ))
         }
-        return menu
+        return entries
     }
 
     private func handleDropOntoPinboard(providers: [NSItemProvider], pinboardId: String) -> Bool {

@@ -25,7 +25,7 @@ public struct ClipCardView: View {
     public let onDelete: () -> Void
     public let onDragStart: () -> Void
     public let onMenuWillShow: () -> Void
-    public let onMenuDidHide: () -> Void
+    public let onMenuDidHide: (Bool) -> Void
 
     @State private var loadedImage: NSImage?
     @State private var imageLoadFailed: Bool = false
@@ -90,7 +90,7 @@ public struct ClipCardView: View {
             NativeRightClickMenuOverlay(
                 onBeforeShow: onMenuWillShow,
                 onAfterHide: onMenuDidHide,
-                menuBuilder: { buildContextMenu() }
+                entriesBuilder: { buildContextMenuEntries() }
             )
         )
         .task(id: "\(item.thumbBlobId ?? "")|\(item.imageBlobId ?? "")|\(item.linkFaviconBlobId ?? "")") {
@@ -361,41 +361,39 @@ public struct ClipCardView: View {
         }
     }
 
-    private func buildContextMenu() -> NSMenu {
-        let menu = NSMenu()
-        menu.addItem(ClosureMenuItem(title: L10n.t("action.paste")) { onPaste() })
-        menu.addItem(ClosureMenuItem(title: L10n.t("action.paste_plain")) { onPastePlainText() })
-        menu.addItem(ClosureMenuItem(title: L10n.t("action.quick_look")) { onQuickLook() })
-        menu.addItem(.separator())
+    private func buildContextMenuEntries() -> [FloatingMenuEntry] {
+        var entries: [FloatingMenuEntry] = [
+            .item(title: L10n.t("action.paste"), systemImage: "doc.on.clipboard") { onPaste() },
+            .item(title: L10n.t("action.paste_plain"), systemImage: "text.alignleft") { onPastePlainText() },
+            .item(title: L10n.t("action.quick_look"), systemImage: "eye") { onQuickLook() },
+            .separator()
+        ]
 
         if item.type == .text || item.type == .rtf {
-            menu.addItem(ClosureMenuItem(title: L10n.t("action.edit_text")) { onEditText() })
+            entries.append(.item(title: L10n.t("action.edit_text"), systemImage: "square.and.pencil") { onEditText() })
         }
-        menu.addItem(ClosureMenuItem(title: L10n.t("action.rename")) { onRename() })
+        entries.append(.item(title: L10n.t("action.rename"), systemImage: "pencil") { onRename() })
 
         if !pinboards.isEmpty {
-            let pinItem = NSMenuItem(title: L10n.t("action.pin_to"), action: nil, keyEquivalent: "")
-            let pinSubmenu = NSMenu()
-            for pb in pinboards {
-                pinSubmenu.addItem(ClosureMenuItem(title: pb.name) {
+            let children: [FloatingMenuEntry] = pinboards.map { pb in
+                .item(title: pb.name, systemImage: "pin") {
                     onPinToPinboard(pb.id)
-                })
+                }
             }
-            pinItem.submenu = pinSubmenu
-            menu.addItem(pinItem)
+            entries.append(.submenu(title: L10n.t("action.pin_to"), systemImage: "folder.badge.plus", children: children))
         }
 
-        menu.addItem(.separator())
-        menu.addItem(ClosureMenuItem(title: L10n.t("action.add_stack")) { onAddToPasteStack() })
-        menu.addItem(ClosureMenuItem(title: L10n.t("action.pin_note")) { onPinAsStickyNote() })
-        menu.addItem(ClosureMenuItem(title: L10n.t("action.share_lan")) { onShareLAN() })
-        menu.addItem(.separator())
+        entries.append(.separator())
+        entries.append(.item(title: L10n.t("action.add_stack"), systemImage: "square.stack.3d.up") { onAddToPasteStack() })
+        entries.append(.item(title: L10n.t("action.pin_note"), systemImage: "note.text") { onPinAsStickyNote() })
+        entries.append(.item(title: L10n.t("action.share_lan"), systemImage: "qrcode") { onShareLAN() })
+        entries.append(.separator())
 
         let deleteTitle = currentGroup == .history
             ? L10n.t("action.delete_history")
             : L10n.t("action.remove_pinboard")
-        menu.addItem(ClosureMenuItem(title: deleteTitle, isDestructive: true) { onDelete() })
-        return menu
+        entries.append(.item(title: deleteTitle, systemImage: "trash", isDestructive: true) { onDelete() })
+        return entries
     }
 
     private func makeDragItemProvider() -> NSItemProvider {

@@ -58,6 +58,9 @@ public final class MainPanelController: NSObject, NSWindowDelegate {
         viewModel.onHidePanel = { [weak self] in
             self?.hide(animated: true)
         }
+        viewModel.onRefocusPanel = { [weak self] in
+            self?.refocusPanel()
+        }
         viewModel.getPreviousApp = { [weak self] in
             self?.previousApp
         }
@@ -180,6 +183,7 @@ public final class MainPanelController: NSObject, NSWindowDelegate {
 
     public func hide(animated: Bool = true) {
         guard panel.isVisible || isShowing else { return }
+        FloatingMenuPanelController.shared.dismiss()
         lastClosedHistorySignature = viewModel.latestHistorySignature()
         viewModel.draggingClipId = nil
         // Set isShowing = false BEFORE onWillHide so QuickLook's onDidClose -> refocusPanel() sees the panel is hiding!

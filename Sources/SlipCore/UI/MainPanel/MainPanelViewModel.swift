@@ -60,6 +60,7 @@ public final class MainPanelViewModel: ObservableObject {
 
     // Callbacks wired by AppCoordinator
     public var onHidePanel: (() -> Void)?
+    public var onRefocusPanel: (() -> Void)?
     public var onQuickLook: ((ClipItem) -> Void)?
     public var onCreatePasteStack: (([ClipItem]) -> Void)?
     public var onPinAsStickyNote: ((ClipItem) -> Void)?

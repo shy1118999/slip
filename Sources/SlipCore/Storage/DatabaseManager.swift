@@ -1101,10 +1101,12 @@ public final class DatabaseManager: @unchecked Sendable {
     public func fetchDistinctSourceApps() throws -> [SourceAppInfo] {
         try queue.sync {
             let stmt = try prepareUnlocked("""
-                SELECT DISTINCT source_bundle_id, COALESCE(source_app_name, source_bundle_id)
+                SELECT source_bundle_id, COALESCE(MAX(source_app_name), source_bundle_id)
                 FROM clip_items
                 WHERE source_bundle_id IS NOT NULL AND source_bundle_id != ''
-                ORDER BY source_app_name ASC;
+                GROUP BY source_bundle_id
+                ORDER BY MAX(last_used_at) DESC, COALESCE(MAX(source_app_name), source_bundle_id) ASC
+                LIMIT 50;
             """)
             defer { sqlite3_finalize(stmt) }
             var results: [SourceAppInfo] = []
