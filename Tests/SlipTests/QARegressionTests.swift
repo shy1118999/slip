@@ -280,4 +280,77 @@ final class QARegressionTests: XCTestCase {
         XCTAssertTrue(controller.handleKeyDown(cmdCEvent))
         XCTAssertEqual(copiedTexts, ["alpha first", "alpha second"])
     }
+
+    func testTypeToSearchCollapsesAutoSelectionAndBuffersFastKeystrokes() throws {
+        let suite = "slip.qa.typetosearch.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SlipSettings(defaults: defaults)
+        settings.soundEffectsEnabled = false
+
+        let testPasteboard = NSPasteboard.withUniqueName()
+        defer { testPasteboard.releaseGlobally() }
+
+        let pasteEngine = PasteEngine(database: db, blobStorage: blobStorage, settings: settings, pasteboard: testPasteboard)
+        let vm = MainPanelViewModel(database: db, blobStorage: blobStorage, pasteEngine: pasteEngine, settings: settings)
+        let controller = MainPanelController(viewModel: vm)
+
+        let keyP = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "p",
+            charactersIgnoringModifiers: "p",
+            isARepeat: false,
+            keyCode: UInt16(kVK_ANSI_P)
+        ))
+        let keyA = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "a",
+            charactersIgnoringModifiers: "a",
+            isARepeat: false,
+            keyCode: UInt16(kVK_ANSI_A)
+        ))
+
+        // 1. Typing 'p' starts search and focuses search field
+        XCTAssertTrue(controller.handleKeyDown(keyP))
+        XCTAssertTrue(vm.isSearchFocused)
+        XCTAssertEqual(vm.searchQuery, "p")
+
+        // 2. Typing 'a' before NSTextView is mounted buffers directly into searchQuery
+        XCTAssertTrue(controller.handleKeyDown(keyA))
+        XCTAssertEqual(vm.searchQuery, "pa")
+
+        // 3. Simulate AppKit NSTextField auto-selecting all text ("pa") upon becoming first responder
+        let mockEditor = NSTextView(frame: NSRect(x: 0, y: 0, width: 170, height: 22))
+        mockEditor.string = "pa"
+        mockEditor.selectedRange = NSRange(location: 0, length: 2)
+        controller.panel.contentView = mockEditor
+        XCTAssertTrue(controller.panel.makeFirstResponder(mockEditor))
+        XCTAssertEqual(mockEditor.selectedRange(), NSRange(location: 0, length: 2))
+
+        // Next keystroke must collapse the auto-selection to the end BEFORE AppKit processes it
+        let keyS = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "s",
+            charactersIgnoringModifiers: "s",
+            isARepeat: false,
+            keyCode: UInt16(kVK_ANSI_S)
+        ))
+        XCTAssertFalse(controller.handleKeyDown(keyS))
+        XCTAssertEqual(mockEditor.selectedRange(), NSRange(location: 2, length: 0))
+    }
 }

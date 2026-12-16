@@ -11,13 +11,15 @@ public final class SlipMainPanel: NSPanel {
 
 public final class MainPanelController: NSObject, NSWindowDelegate {
     public let viewModel: MainPanelViewModel
-    private let panel: SlipMainPanel
+    internal let panel: SlipMainPanel
     private var previousApp: NSRunningApplication?
     private var keyMonitor: Any?
     private var screenCaptureObserver: NSObjectProtocol?
     private var spaceChangeObserver: NSObjectProtocol?
     private var bannerCancellable: AnyCancellable?
     private var searchFocusCancellable: AnyCancellable?
+    private var firstResponderCancellable: AnyCancellable?
+    private var pendingCollapseSearchSelectionToEnd: Bool = false
     private var isShowing: Bool = false
     private var animationGeneration: Int = 0
     private var lastClosedHistorySignature: String?
@@ -102,8 +104,17 @@ public final class MainPanelController: NSObject, NSWindowDelegate {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] focused in
                 guard let self, !focused else { return }
+                self.pendingCollapseSearchSelectionToEnd = false
                 if self.panel.firstResponder is NSTextView {
                     self.panel.makeFirstResponder(nil)
+                }
+            }
+
+        firstResponderCancellable = panel.publisher(for: \.firstResponder)
+            .sink { [weak self] responder in
+                guard let self, self.pendingCollapseSearchSelectionToEnd, responder is NSTextView else { return }
+                DispatchQueue.main.async { [weak self] in
+                    self?.collapseSearchSelectionToEndIfNeeded()
                 }
             }
     }
@@ -197,6 +208,7 @@ public final class MainPanelController: NSObject, NSWindowDelegate {
         FloatingMenuPanelController.shared.dismiss()
         lastClosedHistorySignature = viewModel.latestHistorySignature()
         viewModel.draggingClipId = nil
+        pendingCollapseSearchSelectionToEnd = false
         if panel.firstResponder is NSTextView {
             panel.makeFirstResponder(nil)
         }
@@ -300,6 +312,17 @@ public final class MainPanelController: NSObject, NSWindowDelegate {
         }
     }
 
+    private func collapseSearchSelectionToEndIfNeeded() {
+        guard pendingCollapseSearchSelectionToEnd,
+              let editor = panel.firstResponder as? NSTextView else { return }
+        let end = (editor.string as NSString).length
+        if end == 0 && !viewModel.searchQuery.isEmpty {
+            return
+        }
+        editor.selectedRange = NSRange(location: end, length: 0)
+        pendingCollapseSearchSelectionToEnd = false
+    }
+
     private func hasActiveSearchTextSelection() -> Bool {
         guard let editor = panel.firstResponder as? NSTextView else { return false }
         return editor.selectedRange().length > 0
@@ -358,6 +381,8 @@ public final class MainPanelController: NSObject, NSWindowDelegate {
         }
 
         if viewModel.isSearchFocused {
+            collapseSearchSelectionToEndIfNeeded()
+
             if code == kVK_Return {
                 viewModel.flushPendingSearchIfNeeded()
                 if !viewModel.items.isEmpty {
@@ -380,6 +405,21 @@ public final class MainPanelController: NSObject, NSWindowDelegate {
             if code == kVK_DownArrow || code == kVK_Tab {
                 viewModel.isSearchFocused = false
                 return true
+            }
+            // If user types fast before SwiftUI finishes mounting/focusing the search TextField,
+            // buffer printable characters (and Backspace) directly into searchQuery so no keystrokes are dropped.
+            if !(panel.firstResponder is NSTextView) {
+                if code == kVK_Delete && flags.isEmpty && !viewModel.searchQuery.isEmpty {
+                    viewModel.searchQuery.removeLast()
+                    return true
+                }
+                if !flags.contains(.command) && !flags.contains(.control) && !flags.contains(.option),
+                   let chars = event.characters, !chars.isEmpty,
+                   chars.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }) {
+                    pendingCollapseSearchSelectionToEnd = true
+                    viewModel.searchQuery += chars
+                    return true
+                }
             }
             return false
         }
@@ -419,8 +459,12 @@ public final class MainPanelController: NSObject, NSWindowDelegate {
             if !flags.contains(.command) && !flags.contains(.control) && !flags.contains(.option),
                let chars = event.characters, !chars.isEmpty,
                chars.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }) {
+                pendingCollapseSearchSelectionToEnd = true
                 viewModel.isSearchFocused = true
                 viewModel.searchQuery += chars
+                DispatchQueue.main.async { [weak self] in
+                    self?.collapseSearchSelectionToEndIfNeeded()
+                }
                 return true
             }
             break
