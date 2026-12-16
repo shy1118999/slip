@@ -1,4 +1,6 @@
 import XCTest
+import AppKit
+import Carbon.HIToolbox
 @testable import SlipCore
 
 final class QARegressionTests: XCTestCase {
@@ -215,5 +217,67 @@ final class QARegressionTests: XCTestCase {
         try db.touchLastUsed(itemId: item2.id)
         let sig3 = vm.latestHistorySignature()
         XCTAssertNotEqual(sig2, sig3)
+    }
+
+    func testSearchSelectAndCommandCCopiesSelectedItem() throws {
+        let suite = "slip.qa.searchcopy.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SlipSettings(defaults: defaults)
+        settings.soundEffectsEnabled = false
+
+        let testPasteboard = NSPasteboard.withUniqueName()
+        defer { testPasteboard.releaseGlobally() }
+
+        let itemAlpha1 = ClipItem(contentHash: "sc-1", type: .text, plainText: "alpha first", lastUsedAt: 3000)
+        let itemAlpha2 = ClipItem(contentHash: "sc-2", type: .text, plainText: "alpha second", lastUsedAt: 2000)
+        let itemBeta = ClipItem(contentHash: "sc-3", type: .text, plainText: "beta other", lastUsedAt: 4000)
+        try db.upsertClipItem(itemBeta)
+        try db.upsertClipItem(itemAlpha1)
+        try db.upsertClipItem(itemAlpha2)
+
+        let pasteEngine = PasteEngine(database: db, blobStorage: blobStorage, settings: settings, pasteboard: testPasteboard)
+        var copiedTexts: [String] = []
+        pasteEngine.onDidWriteItem = { item, _ in
+            copiedTexts.append(item.plainText ?? "")
+        }
+        let vm = MainPanelViewModel(database: db, blobStorage: blobStorage, pasteEngine: pasteEngine, settings: settings)
+        let controller = MainPanelController(viewModel: vm)
+
+        // 1. Pre-select an unrelated item before searching
+        vm.selectSingle(index: 0)
+        XCTAssertEqual(vm.effectiveSelectedItems.map(\.id), [itemBeta.id])
+
+        // 2. Type to search ("alpha") -> search is focused and debounce is pending
+        vm.isSearchFocused = true
+        vm.searchQuery = "alpha"
+
+        // Pressing Cmd+C immediately (even while search is focused and debounce is pending, with no text selected in search field)
+        // must flush pending search, reset stale selection, and copy the first matching result ("alpha first"), NOT "beta other".
+        let cmdCEvent = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "c",
+            charactersIgnoringModifiers: "c",
+            isARepeat: false,
+            keyCode: UInt16(kVK_ANSI_C)
+        ))
+        XCTAssertTrue(controller.handleKeyDown(cmdCEvent))
+        XCTAssertEqual(copiedTexts, ["alpha first"])
+
+        // 3. While search is focused, clicking the second search result must clear search focus and select that exact card
+        vm.isSearchFocused = true
+        XCTAssertEqual(vm.items.map(\.id), [itemAlpha1.id, itemAlpha2.id])
+        vm.handleCardClick(itemId: itemAlpha2.id, isCommandPressed: false)
+        XCTAssertFalse(vm.isSearchFocused)
+        XCTAssertEqual(vm.effectiveSelectedItems.map(\.id), [itemAlpha2.id])
+
+        // 4. Pressing Cmd+C must copy the clicked card ("alpha second")
+        XCTAssertTrue(controller.handleKeyDown(cmdCEvent))
+        XCTAssertEqual(copiedTexts, ["alpha first", "alpha second"])
     }
 }

@@ -22,13 +22,13 @@ public final class MainPanelViewModel: ObservableObject {
         didSet { scheduleSearchReload() }
     }
     @Published public var isGlobalSearch: Bool = false {
-        didSet { reloadItems() }
+        didSet { reloadItems(resetSelection: true) }
     }
     @Published public var typeFilter: ClipItemType? = nil {
-        didSet { reloadItems() }
+        didSet { reloadItems(resetSelection: true) }
     }
     @Published public var sourceAppFilter: String? = nil {
-        didSet { reloadItems() }
+        didSet { reloadItems(resetSelection: true) }
     }
     @Published public var distinctSourceApps: [SourceAppInfo] = []
     @Published public var focusedIndex: Int = 0
@@ -105,7 +105,7 @@ public final class MainPanelViewModel: ObservableObject {
         return "\(top.id)|\(top.lastUsedAt)"
     }
 
-    public func reloadItems() {
+    public func reloadItems(resetSelection: Bool = false) {
         let fetched: [ClipItem]
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -140,6 +140,9 @@ public final class MainPanelViewModel: ObservableObject {
         if items.isEmpty {
             focusedIndex = 0
             selectedIds.removeAll()
+        } else if resetSelection {
+            focusedIndex = 0
+            selectedIds.removeAll()
         } else {
             focusedIndex = min(focusedIndex, items.count - 1)
             let validIds = Set(items.map { $0.id })
@@ -147,10 +150,19 @@ public final class MainPanelViewModel: ObservableObject {
         }
     }
 
+    public func flushPendingSearchIfNeeded() {
+        guard let pending = searchDebounceWork else { return }
+        pending.cancel()
+        searchDebounceWork = nil
+        reloadItems(resetSelection: true)
+    }
+
     private func scheduleSearchReload() {
         searchDebounceWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            self?.reloadItems()
+            guard let self else { return }
+            self.searchDebounceWork = nil
+            self.reloadItems(resetSelection: true)
         }
         searchDebounceWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work)
@@ -174,8 +186,14 @@ public final class MainPanelViewModel: ObservableObject {
     }
 
     /// Zero-latency click handler: selects immediately on first click (0ms delay), pastes on rapid second click.
+    public func handleCardClick(itemId: String, isCommandPressed: Bool) {
+        guard let index = items.firstIndex(where: { $0.id == itemId }) else { return }
+        handleCardClick(index: index, isCommandPressed: isCommandPressed)
+    }
+
     public func handleCardClick(index: Int, isCommandPressed: Bool) {
         guard items.indices.contains(index) else { return }
+        isSearchFocused = false
         let item = items[index]
         let now = ProcessInfo.processInfo.systemUptime
 
@@ -198,12 +216,14 @@ public final class MainPanelViewModel: ObservableObject {
 
     public func selectSingle(index: Int) {
         guard items.indices.contains(index) else { return }
+        isSearchFocused = false
         focusedIndex = index
         selectedIds = [items[index].id]
     }
 
     public func toggleSelection(index: Int) {
         guard items.indices.contains(index) else { return }
+        isSearchFocused = false
         let id = items[index].id
         focusedIndex = index
         if selectedIds.contains(id) {

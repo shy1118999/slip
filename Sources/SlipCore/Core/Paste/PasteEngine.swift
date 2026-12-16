@@ -101,15 +101,19 @@ public final class PasteEngine {
     private let database: DatabaseManager
     private let blobStorage: BlobStorage
     private let settings: SlipSettings
+    private let defaultPasteboard: NSPasteboard
+    internal var onDidWriteItem: ((ClipItem, Bool) -> Void)?
 
     public init(
         database: DatabaseManager,
         blobStorage: BlobStorage,
-        settings: SlipSettings = .shared
+        settings: SlipSettings = .shared,
+        pasteboard: NSPasteboard = .general
     ) {
         self.database = database
         self.blobStorage = blobStorage
         self.settings = settings
+        self.defaultPasteboard = pasteboard
     }
 
     public static func canBatchPaste(_ items: [ClipItem]) -> Bool {
@@ -120,8 +124,9 @@ public final class PasteEngine {
     public func writeItemToPasteboard(
         _ item: ClipItem,
         plainTextOnly: Bool = false,
-        pasteboard: NSPasteboard = .general
+        pasteboard: NSPasteboard? = nil
     ) {
+        let pasteboard = pasteboard ?? defaultPasteboard
         pasteboard.clearContents()
         let effectivePlainText = plainTextOnly || settings.alwaysPasteAsPlainText
 
@@ -179,14 +184,16 @@ public final class PasteEngine {
 
         // Always attach Slip internal marker so ClipboardMonitor ignores our own write
         pasteboard.setData(Data(), forType: SlipPasteboardTypes.internalMarker)
+        onDidWriteItem?(item, effectivePlainText)
     }
 
     @discardableResult
     public func writeCombinedPlainText(
         _ items: [ClipItem],
         separator: String = "\n",
-        pasteboard: NSPasteboard = .general
+        pasteboard: NSPasteboard? = nil
     ) -> Bool {
+        let pasteboard = pasteboard ?? defaultPasteboard
         guard Self.canBatchPaste(items) else { return false }
         let combined = items.compactMap { $0.plainText }.joined(separator: separator)
         pasteboard.clearContents()

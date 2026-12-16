@@ -17,6 +17,7 @@ public final class MainPanelController: NSObject, NSWindowDelegate {
     private var screenCaptureObserver: NSObjectProtocol?
     private var spaceChangeObserver: NSObjectProtocol?
     private var bannerCancellable: AnyCancellable?
+    private var searchFocusCancellable: AnyCancellable?
     private var isShowing: Bool = false
     private var animationGeneration: Int = 0
     private var lastClosedHistorySignature: String?
@@ -93,6 +94,16 @@ public final class MainPanelController: NSObject, NSWindowDelegate {
                 if abs(frame.height - targetHeight) > 0.5 {
                     frame.size.height = targetHeight
                     self.panel.setFrame(frame, display: true, animate: true)
+                }
+            }
+
+        searchFocusCancellable = viewModel.$isSearchFocused
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] focused in
+                guard let self, !focused else { return }
+                if self.panel.firstResponder is NSTextView {
+                    self.panel.makeFirstResponder(nil)
                 }
             }
     }
@@ -186,6 +197,9 @@ public final class MainPanelController: NSObject, NSWindowDelegate {
         FloatingMenuPanelController.shared.dismiss()
         lastClosedHistorySignature = viewModel.latestHistorySignature()
         viewModel.draggingClipId = nil
+        if panel.firstResponder is NSTextView {
+            panel.makeFirstResponder(nil)
+        }
         // Set isShowing = false BEFORE onWillHide so QuickLook's onDidClose -> refocusPanel() sees the panel is hiding!
         isShowing = false
         animationGeneration += 1
@@ -286,7 +300,13 @@ public final class MainPanelController: NSObject, NSWindowDelegate {
         }
     }
 
-    private func handleKeyDown(_ event: NSEvent) -> Bool {
+    private func hasActiveSearchTextSelection() -> Bool {
+        guard let editor = panel.firstResponder as? NSTextView else { return false }
+        return editor.selectedRange().length > 0
+    }
+
+    @discardableResult
+    internal func handleKeyDown(_ event: NSEvent) -> Bool {
         // Mask only standard modifier keys so arrow keys (.numericPad/.function) and Caps Lock never break shortcuts!
         let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let code = Int(event.keyCode)
@@ -326,10 +346,12 @@ public final class MainPanelController: NSObject, NSWindowDelegate {
         ]
         if let numIdx = numberKeyCodes.firstIndex(of: code) {
             if flags == .command {
+                viewModel.flushPendingSearchIfNeeded()
                 viewModel.pasteAtIndex(numIdx, plainTextOnly: false)
                 return true
             }
             if flags == [.command, .shift] {
+                viewModel.flushPendingSearchIfNeeded()
                 viewModel.pasteAtIndex(numIdx, plainTextOnly: true)
                 return true
             }
@@ -337,12 +359,23 @@ public final class MainPanelController: NSObject, NSWindowDelegate {
 
         if viewModel.isSearchFocused {
             if code == kVK_Return {
+                viewModel.flushPendingSearchIfNeeded()
                 if !viewModel.items.isEmpty {
                     viewModel.pasteSelected(plainTextOnly: flags.contains(.shift))
                 } else {
                     viewModel.isSearchFocused = false
                 }
                 return true
+            }
+            if code == kVK_ANSI_C && (flags == .command || flags == [.command, .shift]) {
+                if !hasActiveSearchTextSelection() {
+                    viewModel.flushPendingSearchIfNeeded()
+                    if !viewModel.items.isEmpty {
+                        viewModel.copySelectedAndHide(plainTextOnly: flags.contains(.shift))
+                        return true
+                    }
+                }
+                return false
             }
             if code == kVK_DownArrow || code == kVK_Tab {
                 viewModel.isSearchFocused = false
@@ -359,6 +392,7 @@ public final class MainPanelController: NSObject, NSWindowDelegate {
             viewModel.moveFocus(delta: 1, extendSelection: flags.contains(.shift))
             return true
         case kVK_Return:
+            viewModel.flushPendingSearchIfNeeded()
             viewModel.pasteSelected(plainTextOnly: flags.contains(.shift))
             return true
         case kVK_Space:
@@ -369,8 +403,9 @@ public final class MainPanelController: NSObject, NSWindowDelegate {
         case kVK_Delete, kVK_ForwardDelete:
             viewModel.deleteSelected()
             return true
-        case kVK_ANSI_C where flags == .command:
-            viewModel.copySelectedAndHide(plainTextOnly: false)
+        case kVK_ANSI_C where flags == .command || flags == [.command, .shift]:
+            viewModel.flushPendingSearchIfNeeded()
+            viewModel.copySelectedAndHide(plainTextOnly: flags.contains(.shift))
             return true
         case kVK_ANSI_R where flags == .command:
             if let focused = viewModel.focusedItem {

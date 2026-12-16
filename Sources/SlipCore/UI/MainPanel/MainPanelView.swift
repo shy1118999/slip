@@ -341,15 +341,19 @@ public struct MainPanelView: View {
                                 database: viewModel.database,
                                 blobStorage: viewModel.blobStorage,
                                 onClick: { isCmd in
-                                    viewModel.handleCardClick(index: idx, isCommandPressed: isCmd)
+                                    viewModel.handleCardClick(itemId: item.id, isCommandPressed: isCmd)
                                 },
                                 onPaste: {
-                                    viewModel.selectSingle(index: idx)
-                                    viewModel.pasteSelected(plainTextOnly: false)
+                                    if let currentIdx = viewModel.items.firstIndex(where: { $0.id == item.id }) {
+                                        viewModel.selectSingle(index: currentIdx)
+                                        viewModel.pasteSelected(plainTextOnly: false)
+                                    }
                                 },
                                 onPastePlainText: {
-                                    viewModel.selectSingle(index: idx)
-                                    viewModel.pasteSelected(plainTextOnly: true)
+                                    if let currentIdx = viewModel.items.firstIndex(where: { $0.id == item.id }) {
+                                        viewModel.selectSingle(index: currentIdx)
+                                        viewModel.pasteSelected(plainTextOnly: true)
+                                    }
                                 },
                                 onQuickLook: {
                                     viewModel.onQuickLook?(item)
@@ -384,8 +388,9 @@ public struct MainPanelView: View {
                                     viewModel.onShareViaLAN?(batch)
                                 },
                                 onDelete: {
-                                    if !viewModel.selectedIds.contains(item.id) {
-                                        viewModel.selectSingle(index: idx)
+                                    if !viewModel.selectedIds.contains(item.id),
+                                       let currentIdx = viewModel.items.firstIndex(where: { $0.id == item.id }) {
+                                        viewModel.selectSingle(index: currentIdx)
                                     }
                                     viewModel.deleteSelected()
                                 },
